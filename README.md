@@ -25,14 +25,14 @@ deterministic rule-based ProspectSimulator (no LLM on the environment side).
 
 ### Reset
 ```bash
-curl -X POST https://imsachin010-salespath-env.hf.space/reset \
+curl -X POST https://lomesh7777-openenv-multi-agent-rl.hf.space/reset \
   -H "Content-Type: application/json" \
   -d '{"difficulty": 1}'
 ```
 
 ### Step
 ```bash
-curl -X POST https://imsachin010-salespath-env.hf.space/step \
+curl -X POST https://lomesh7777-openenv-multi-agent-rl.hf.space/step \
   -H "Content-Type: application/json" \
   -d '{
     "action": {
@@ -44,7 +44,7 @@ curl -X POST https://imsachin010-salespath-env.hf.space/step \
 
 ### Health check
 ```bash
-curl https://imsachin010-salespath-env.hf.space/health
+curl https://lomesh7777-openenv-multi-agent-rl.hf.space/health
 ```
 
 ---
@@ -171,4 +171,4 @@ salespath-env/
 
 - 📝 Blog post: _[add HuggingFace blog link here]_
 - 🎥 Demo video: _[add YouTube link here]_
-- 🤗 HF Space: https://huggingface.co/spaces/imsachin010/salespath-env
+- 🤗 HF Space: https://huggingface.co/spaces/Lomesh7777/openenv-multi-agent-RL
