@@ -220,6 +220,20 @@ class SalesPathEnvironment(Environment):
             )
         )
 
+        # -----------------------------------
+        # Budget reveal (env owns state write)
+        # Simulator surfaced the info via text;
+        # now we update prospect_profile so rules
+        # (e.g. R03) can see the revealed value.
+        # -----------------------------------
+        if (
+            action.action_type == "QUALIFY"
+            and state.prospect_profile.get("budget_signal") == "unknown"
+        ):
+            state.prospect_profile["budget_signal"] = (
+                state.hidden_state.get("revealed_budget", "medium")
+            )
+
         state.conversation_history.append(
             {
                 "turn": state.turn_number,

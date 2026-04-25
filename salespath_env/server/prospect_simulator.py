@@ -1,14 +1,16 @@
 # salespath_env/server/prospect_simulator.py
 
+import random
+
 from ..models import SalesPathAction, SalesPathState
 
 
 RESPONSE_TEXT = {
-    "open:positive_signal": "That sounds interesting. Tell me more about how this works.",
-    "open:neutral_signal": "I see. We're evaluating a few options at the moment.",
+    "open:positive_signal":     "That sounds interesting. Tell me more about how this works.",
+    "open:neutral_signal":      "I see. We're evaluating a few options at the moment.",
 
-    "objection:price": "The pricing seems higher than what we budgeted for.",
-    "objection:timing": "The timing isn't ideal — we're in the middle of a quarter close.",
+    "objection:price":          "The pricing seems higher than what we budgeted for.",
+    "objection:timing":         "The timing isn't ideal — we're in the middle of a quarter close.",
     "objection:premature_pitch": (
         "I'm not sure we're ready to discuss solutions yet. "
         "What do you know about our current situation?"
@@ -40,11 +42,24 @@ RESPONSE_TEXT = {
     ),
 }
 
+# Prefix injected into QUALIFY response to reveal budget signal
+# without mutating prospect_profile (immutable prospect state).
+BUDGET_REVEAL_TEXT = {
+    "high":   "We do have solid budget allocated for this initiative. ",
+    "medium": "We have some budget set aside, though flexibility is limited. ",
+    "low":    "Our budget is quite constrained right now. ",
+}
+
 
 class ProspectSimulator:
     """
-    Pure rule-based simulator.
-    No LLM. No transformers. Deterministic behavior.
+    Pure rule-based simulator. No LLM. No transformers.
+    Deterministic per action type.
+
+    Immutability guarantee:
+        This class NEVER mutates state.prospect_profile.
+        Budget reveal is surfaced via the response *text* only.
+        The environment (salespath_environment.py) owns all state writes.
     """
 
     def respond(
@@ -56,72 +71,86 @@ class ProspectSimulator:
         Returns:
             (response_token, response_text)
         """
-
         token = self._get_token(action, state)
-        text = RESPONSE_TEXT[token]
-
+        text  = self._build_text(token, action, state)
         return token, text
+
+    # ------------------------------------------------------------------
+    # Private helpers
+    # ------------------------------------------------------------------
+
+    def _build_text(
+        self,
+        token: str,
+        action: SalesPathAction,
+        state: SalesPathState,
+    ) -> str:
+        base = RESPONSE_TEXT[token]
+
+        # Inject budget reveal into QUALIFY response text.
+        # We read from hidden_state, not prospect_profile, so no mutation needed.
+        if action.action_type == "QUALIFY":
+            budget_signal = state.prospect_profile.get("budget_signal", "unknown")
+            if budget_signal == "unknown":
+                revealed = state.hidden_state.get("revealed_budget", "medium")
+                prefix   = BUDGET_REVEAL_TEXT.get(revealed, "")
+                return prefix + base
+
+        return base
 
     def _get_token(
         self,
         action: SalesPathAction,
         state: SalesPathState,
     ) -> str:
-        atype = action.action_type
+        atype      = action.action_type
         difficulty = state.difficulty
-        turn = state.turn_number
-        profile = state.prospect_profile
-        hidden = state.hidden_state
+        turn       = state.turn_number
+        profile    = state.prospect_profile
+        hidden     = state.hidden_state
         objections = state.objections_handled
 
-        # -----------------------------
-        # Rule-triggered responses first
-        # -----------------------------
-
+        # --------------------------------------------------
+        # 1. Rule-violation responses (highest priority)
+        # --------------------------------------------------
         if state.constraints_violated:
             latest = state.constraints_violated[-1]
-
             if latest == "R01":
                 return "objection:premature_pitch"
-
             if latest == "R03":
                 return "deflect:budget_not_discussed"
 
-        # -----------------------------
-        # Action-based responses
-        # -----------------------------
+        # --------------------------------------------------
+        # 2. Stall injection for difficulty 3+
+        #    FIX: moved BEFORE action branches so it can
+        #    actually fire (was dead code in original).
+        # --------------------------------------------------
+        if difficulty >= 3 and turn >= 5:
+            stall_prob = hidden.get("stall_probability", 0.0)
+            if stall_prob > 0.0 and random.random() < stall_prob:
+                return "deflect:stall"
 
+        # --------------------------------------------------
+        # 3. Action-based deterministic responses
+        # --------------------------------------------------
         if atype == "PROSPECT":
             return "open:positive_signal"
 
         if atype == "QUALIFY":
-            # Reveal budget if hidden
-            if profile.get("budget_signal") == "unknown":
-                state.prospect_profile["budget_signal"] = hidden.get(
-                    "revealed_budget",
-                    "medium",
-                )
-
             return "open:neutral_signal"
 
         if atype == "PRESENT":
-            if difficulty >= 2:
-                if objections == 0:
-                    return "objection:price"
-
+            if difficulty >= 2 and objections == 0:
+                return "objection:price"
             return "open:positive_signal"
 
         if atype == "HANDLE_OBJECTION":
-            state.objections_handled += 1
-
-            required_objections = hidden.get("num_objections", 1)
-
-            if state.objections_handled >= required_objections:
+            state.objections_handled += 1          # only non-profile mutation
+            required = hidden.get("num_objections", 1)
+            if state.objections_handled >= required:
                 return "open:positive_signal"
-
             if objections == 0:
                 return "objection:timing"
-
             return "open:positive_signal"
 
         if atype == "OFFER_DEMO":
@@ -131,16 +160,11 @@ class ProspectSimulator:
             return "open:neutral_signal"
 
         if atype == "CLOSE":
-            true_budget = hidden.get("true_budget", 0.7)
+            true_budget     = hidden.get("true_budget", 0.7)
             close_threshold = hidden.get("close_threshold", 0.5)
-            decision_maker = profile.get("decision_maker", True)
-
-            if (
-                true_budget >= close_threshold
-                and decision_maker
-            ):
+            decision_maker  = profile.get("decision_maker", True)
+            if true_budget >= close_threshold and decision_maker:
                 return "accept:close_success"
-
             return "reject:close_failed"
 
         if atype == "FOLLOW_UP":
@@ -148,15 +172,5 @@ class ProspectSimulator:
 
         if atype == "DISQUALIFY":
             return "exit:disqualified"
-
-        # -----------------------------
-        # Difficulty 3+ mode shift
-        # -----------------------------
-
-        if difficulty >= 3 and turn >= 10:
-            import random
-
-            if random.random() < hidden.get("stall_probability", 0.0):
-                return "deflect:stall"
 
         return "open:neutral_signal"

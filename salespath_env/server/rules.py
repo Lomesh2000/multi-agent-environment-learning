@@ -78,10 +78,15 @@ def _no_repeat_action(
     """
     R05:
     Same action twice in a row is invalid.
+    FIX: conversation_history alternates agent/prospect entries.
+    Must filter to agent-only turns before comparing.
     """
-    if state.conversation_history:
-        last_action = state.conversation_history[-1].get("action_type", "")
-        return last_action == action.action_type
+    agent_turns = [
+        e for e in state.conversation_history
+        if e.get("speaker") == "agent"
+    ]
+    if agent_turns:
+        return agent_turns[-1].get("action_type", "") == action.action_type
     return False
 
 
@@ -104,13 +109,35 @@ def _followup_timing(
 ) -> bool:
     """
     R07:
-    FOLLOW_UP only valid after silence.
-    If prospect just responded last turn, violation.
+    FOLLOW_UP only valid after prospect silence (no response for 1+ agent turns).
+    Violation if the prospect HAS replied since the last agent action.
+    FIX: Previous logic was inverted — it was blocking valid FOLLOW_UP.
     """
     if action.action_type == "FOLLOW_UP":
-        if state.conversation_history:
-            last_speaker = state.conversation_history[-1].get("speaker", "agent")
-            return last_speaker == "prospect"
+        if not state.conversation_history:
+            return True  # Nothing happened yet — FOLLOW_UP makes no sense
+
+        agent_turns = [
+            e for e in state.conversation_history
+            if e.get("speaker") == "agent"
+        ]
+        prospect_turns = [
+            e for e in state.conversation_history
+            if e.get("speaker") == "prospect"
+        ]
+
+        if not agent_turns:
+            return True
+
+        last_agent_turn_num = agent_turns[-1]["turn"]
+        last_prospect_turn_num = max(
+            (e["turn"] for e in prospect_turns),
+            default=0,
+        )
+
+        # Violation if prospect already responded AFTER the last agent turn
+        return last_prospect_turn_num >= last_agent_turn_num
+
     return False
 
 
@@ -120,15 +147,20 @@ def _disqualify_logic(
 ) -> bool:
     """
     R08:
-    DISQUALIFY only when prospect is genuinely not closeable.
-    Violation if prospect is actually closeable.
+    DISQUALIFY is correct ONLY when:
+      - true_budget < close_threshold  AND
+      - decision_maker is False
+    Violation if prospect is actually closeable OR has a decision maker.
+    FIX: Both conditions must hold for a valid disqualification.
     """
     if action.action_type == "DISQUALIFY":
         true_budget = state.hidden_state.get("true_budget", 0.5)
         close_threshold = state.hidden_state.get("close_threshold", 0.5)
         decision_maker = state.prospect_profile.get("decision_maker", True)
 
-        return (true_budget >= close_threshold) and decision_maker
+        # Valid disqualify requires: low budget AND no decision maker
+        valid_disqualify = (true_budget < close_threshold) and (not decision_maker)
+        return not valid_disqualify  # Violation if NOT a valid disqualify case
 
     return False
 
