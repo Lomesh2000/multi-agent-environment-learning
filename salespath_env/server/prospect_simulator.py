@@ -1,5 +1,6 @@
 # salespath_env/server/prospect_simulator.py
 
+import hashlib
 import random
 
 from ..models import SalesPathAction, SalesPathState
@@ -41,6 +42,21 @@ RESPONSE_TEXT = {
         "I think we're done here. This isn't the right fit."
     ),
 }
+
+
+def _seeded_random(state: SalesPathState, action: SalesPathAction) -> random.Random:
+    """
+    Build a deterministic RNG keyed on (episode_id, turn_number, action_type).
+
+    Why: GRPO training restores environment state from snapshots and re-applies
+    actions in a separate process / thread.  If the prospect's response depends
+    on an unseeded `random.random()` call, the reward computed during gradient
+    update can disagree with the rollout-time reward, breaking the snapshot
+    trick and silently corrupting the gradient.
+    """
+    key = f"{state.episode_id}|{state.turn_number}|{action.action_type}"
+    seed = int(hashlib.sha1(key.encode("utf-8")).hexdigest()[:12], 16)
+    return random.Random(seed)
 
 # Prefix injected into QUALIFY response to reveal budget signal
 # without mutating prospect_profile (immutable prospect state).
@@ -122,13 +138,16 @@ class ProspectSimulator:
 
         # --------------------------------------------------
         # 2. Stall injection for difficulty 3+
-        #    FIX: moved BEFORE action branches so it can
-        #    actually fire (was dead code in original).
+        #    Uses a state-seeded RNG so the response is
+        #    deterministic given (episode_id, turn, action).
+        #    Required for GRPO state-snapshot consistency.
         # --------------------------------------------------
         if difficulty >= 3 and turn >= 5:
             stall_prob = hidden.get("stall_probability", 0.0)
-            if stall_prob > 0.0 and random.random() < stall_prob:
-                return "deflect:stall"
+            if stall_prob > 0.0:
+                rng = _seeded_random(state, action)
+                if rng.random() < stall_prob:
+                    return "deflect:stall"
 
         # --------------------------------------------------
         # 3. Action-based deterministic responses

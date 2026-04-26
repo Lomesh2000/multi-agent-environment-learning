@@ -38,12 +38,15 @@ _env: SalesPathEnvironment = SalesPathEnvironment()
 
 class ResetRequest(BaseModel):
     difficulty: int = 1
+    seed: Optional[int] = None
+    episode_id: Optional[str] = None
 
 
 class ActionPayload(BaseModel):
     action_type: str
     content: str = ""
     target: str = ""
+    format_ok: bool = True
 
 
 class StepRequest(BaseModel):
@@ -63,11 +66,12 @@ app = FastAPI(
 
 @app.post("/reset")
 def reset(req: ResetRequest = ResetRequest()):
-    """
-    Start a new episode.
-    Resets the environment and returns the initial observation.
-    """
-    obs = _env.reset(difficulty=req.difficulty)
+    """Start a new episode."""
+    obs = _env.reset(
+        seed=req.seed,
+        episode_id=req.episode_id,
+        difficulty=req.difficulty,
+    )
     return {
         "observation": obs.model_dump(),
         "reward": obs.reward,
@@ -77,14 +81,12 @@ def reset(req: ResetRequest = ResetRequest()):
 
 @app.post("/step")
 def step(req: StepRequest):
-    """
-    Take one action in the current episode.
-    Returns the next observation, reward, and done flag.
-    """
+    """Take one action in the current episode."""
     action = SalesPathAction(
         action_type=req.action.action_type,
         content=req.action.content,
         target=req.action.target,
+        format_ok=req.action.format_ok,
     )
     obs = _env.step(action)
     return {

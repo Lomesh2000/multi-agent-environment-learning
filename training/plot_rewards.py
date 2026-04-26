@@ -41,6 +41,12 @@ def plot(log_path: str, out_dir: str):
         print(f"❌ No records found in {log_path}")
         return
 
+    # Accept both legacy {"step": ...} entries and new {"tag": ...} entries.
+    # When the new schema is in use, we synthesise an integer "step" from
+    # the record index so the plot still renders.
+    for i, r in enumerate(records):
+        r.setdefault("step", i + 1)
+
     steps        = [r["step"]        for r in records]
     means        = [r["mean_reward"] for r in records]
     maxes        = [r["max_reward"]  for r in records]

@@ -25,16 +25,31 @@ VALID_ACTIONS = {
 class SalesPathAction(Action):
     """
     Action sent by the agent to the environment.
+
+    Attributes
+    ----------
+    action_type : str
+        One of `VALID_ACTIONS`.
+    content : str
+        The natural-language message attached to the action.
+    target : str
+        Optional target hint (unused by the deterministic simulator).
+    format_ok : bool
+        Set to ``False`` by the agent's output parser when the raw model
+        completion did NOT match the expected ``ACTION:/CONTENT:`` block.
+        The environment uses this flag to penalise format-hacking
+        attempts where a malformed completion is silently coerced to a
+        valid action_type.  Default ``True`` so direct callers (tests,
+        scripted demos) are unaffected.
     """
 
     action_type: str
     content: str
     target: str = ""
+    format_ok: bool = True
 
     def is_valid(self) -> bool:
-        """
-        Strict validation of allowed action types.
-        """
+        """Strict validation of allowed action types."""
         return self.action_type in VALID_ACTIONS
 
 
