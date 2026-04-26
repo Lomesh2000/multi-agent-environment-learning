@@ -1,0 +1,15 @@
+venv
+.git
+**/__pycache__
+*.pyc
+*.pyo
+.pytest_cache
+grpo_checkpoint
+sft_checkpoint
+plots
+*.md
+!README.md
+eval_results.*
+reward_log.jsonl
+hf-space-temp
+.DS_Store

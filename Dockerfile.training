@@ -1,0 +1,43 @@
+# GPU training image for Hugging Face Spaces (enable GPU in Space settings).
+# Build is heavy (~10–15 min first time). Use a paid GPU tier (T4/L4/A10G).
+#
+# Space settings:
+#   - Hardware: NVIDIA T4 (or better)
+#   - Secrets: HF_TOKEN = your write token
+#   - Variables: HF_MODEL_REPO = YourUser/salespath-grpo
+#
+# Dockerfile path: set in Space repo to Dockerfile.training or rename to
+# Dockerfile when using a dedicated training Space.
+
+FROM pytorch/pytorch:2.3.1-cuda12.1-cudnn8-runtime
+
+ENV DEBIAN_FRONTEND=noninteractive
+ENV PYTHONUNBUFFERED=1
+ENV PYTHONDONTWRITEBYTECODE=1
+ENV PORT=7860
+
+WORKDIR /app
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    git curl \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY pyproject.toml README.md requirements.txt ./
+COPY salespath_env ./salespath_env/
+COPY training ./training/
+COPY scripts/hf_run_training.sh /app/hf_run_training.sh
+
+RUN pip install --no-cache-dir --upgrade pip setuptools wheel \
+    && pip install --no-cache-dir -e ".[training]" \
+    && pip install --no-cache-dir "huggingface_hub[cli]" hf_transfer "uvicorn[standard]"
+
+# Unsloth speeds up QLoRA on GPU; optional (transformers+peft fallback if this fails).
+RUN pip install --no-cache-dir unsloth || echo "unsloth skipped — using transformers fallback"
+
+RUN chmod +x /app/hf_run_training.sh
+
+# Training runs before the HTTP server; allow a long grace period (adjust if needed).
+HEALTHCHECK --interval=120s --timeout=15s --start-period=7200s --retries=10 \
+    CMD curl -f http://localhost:${PORT}/health || exit 1
+
+CMD ["/app/hf_run_training.sh"]
