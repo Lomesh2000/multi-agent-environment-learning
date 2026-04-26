@@ -24,7 +24,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 # 1. Start server in background
 # ---------------------------------------------------------------------------
 
-def start_server(port: int = 7860):
+def start_server(port: int = 7860, ready_timeout: float = 30.0):
+    """Spawn uvicorn and poll /health until ready (or timeout)."""
+    import requests
     proc = subprocess.Popen(
         [
             sys.executable, "-m", "uvicorn",
@@ -36,8 +38,17 @@ def start_server(port: int = 7860):
         cwd=os.path.join(os.path.dirname(__file__), ".."),
     )
     print(f"⏳  Starting server on port {port}...")
-    time.sleep(4)  # wait for uvicorn to be ready
-    return proc
+    deadline = time.time() + ready_timeout
+    while time.time() < deadline:
+        try:
+            r = requests.get(f"http://localhost:{port}/health", timeout=1)
+            if r.status_code == 200:
+                return proc
+        except requests.exceptions.RequestException:
+            pass
+        time.sleep(0.5)
+    proc.terminate()
+    raise RuntimeError(f"Server did not become healthy within {ready_timeout}s")
 
 
 # ---------------------------------------------------------------------------

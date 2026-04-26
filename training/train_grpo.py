@@ -106,6 +106,36 @@ open(REWARD_LOG_PATH, "w").close()
 # ---------------------------------------------------------------------------
 # 2. Load model (Unsloth 4-bit QLoRA)
 # ---------------------------------------------------------------------------
+# `MODEL_NAME` may be:
+#   (a) a HF Hub id (e.g. "unsloth/Qwen2.5-7B-Instruct-bnb-4bit") — train new
+#       LoRA adapters from scratch.
+#   (b) a local PEFT adapter folder (e.g. "./sft_checkpoint") — load the base
+#       model from `adapter_config.json["base_model_name_or_path"]` AND attach
+#       the existing SFT adapters so GRPO continues training them.
+#
+# The previous fallback path discarded SFT adapters silently by calling
+# `get_peft_model(...)` over a freshly-loaded base model.  This is fixed
+# below by detecting the PEFT folder and delegating to PeftModel.
+
+def _is_peft_folder(path: str) -> bool:
+    return os.path.isdir(path) and os.path.exists(
+        os.path.join(path, "adapter_config.json")
+    )
+
+
+def _read_base_from_adapter(path: str) -> str:
+    with open(os.path.join(path, "adapter_config.json")) as f:
+        return json.load(f)["base_model_name_or_path"]
+
+
+_LOAD_IS_PEFT_FOLDER = _is_peft_folder(MODEL_NAME)
+if _LOAD_IS_PEFT_FOLDER:
+    _BASE_MODEL = _read_base_from_adapter(MODEL_NAME)
+    print(f"PEFT folder detected: {MODEL_NAME}  (base = {_BASE_MODEL})")
+else:
+    _BASE_MODEL = MODEL_NAME
+    print(f"Will train new adapters on top of: {MODEL_NAME}")
+
 try:
     from unsloth import FastLanguageModel
     USE_UNSLOTH = True
@@ -114,6 +144,8 @@ except ImportError:
     print("Unsloth not found — falling back to plain HuggingFace transformers.")
 
 if USE_UNSLOTH:
+    # Unsloth auto-detects adapter folders.  When MODEL_NAME points to one,
+    # it loads the base + attaches adapters in one shot.
     model, tokenizer = FastLanguageModel.from_pretrained(
         model_name=MODEL_NAME,
         max_seq_length=MAX_SEQ_LEN,
@@ -121,9 +153,9 @@ if USE_UNSLOTH:
         load_in_4bit=True,
     )
 
-    # When loading from an SFT checkpoint, adapters are already attached.
     is_peft = hasattr(model, "peft_config") or "PeftModel" in str(type(model))
     if not is_peft:
+        # Fresh adapters — only when MODEL_NAME was a base model.
         model = FastLanguageModel.get_peft_model(
             model,
             r=LORA_R,
@@ -137,11 +169,16 @@ if USE_UNSLOTH:
             use_gradient_checkpointing="unsloth",
             random_state=SEED,
         )
+        print("Initialised fresh LoRA adapters.")
     else:
-        print("Loaded existing PEFT adapters from checkpoint.")
+        print("Continuing training on existing PEFT adapters from checkpoint.")
 else:
-    from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
-    from peft import LoraConfig, TaskType, get_peft_model
+    from transformers import (
+        AutoModelForCausalLM,
+        AutoTokenizer,
+        BitsAndBytesConfig,
+    )
+    from peft import LoraConfig, PeftModel, TaskType, get_peft_model
 
     bnb = BitsAndBytesConfig(
         load_in_4bit=True,
@@ -149,15 +186,30 @@ else:
         bnb_4bit_quant_type="nf4",
         bnb_4bit_compute_dtype=torch.bfloat16,
     )
-    tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME)
-    model = AutoModelForCausalLM.from_pretrained(
-        MODEL_NAME, quantization_config=bnb, device_map="auto",
+    tokenizer = AutoTokenizer.from_pretrained(
+        MODEL_NAME if _LOAD_IS_PEFT_FOLDER else _BASE_MODEL,
+        trust_remote_code=True,
     )
-    model = get_peft_model(model, LoraConfig(
-        r=LORA_R, lora_alpha=LORA_ALPHA,
-        target_modules=["q_proj", "v_proj"],
-        task_type=TaskType.CAUSAL_LM,
-    ))
+    base_model = AutoModelForCausalLM.from_pretrained(
+        _BASE_MODEL,
+        quantization_config=bnb,
+        device_map="auto",
+        trust_remote_code=True,
+    )
+    if _LOAD_IS_PEFT_FOLDER:
+        # Attach SFT adapters and mark them trainable so GRPO can update them.
+        model = PeftModel.from_pretrained(base_model, MODEL_NAME, is_trainable=True)
+        print("Continuing training on existing PEFT adapters from checkpoint.")
+    else:
+        model = get_peft_model(
+            base_model,
+            LoraConfig(
+                r=LORA_R, lora_alpha=LORA_ALPHA,
+                target_modules=["q_proj", "v_proj"],
+                task_type=TaskType.CAUSAL_LM,
+            ),
+        )
+        print("Initialised fresh LoRA adapters.")
 
 tokenizer.pad_token    = tokenizer.eos_token
 tokenizer.padding_side = "left"
